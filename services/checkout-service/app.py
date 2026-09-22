@@ -61,6 +61,7 @@ config = {
     "error_rate": float(os.getenv("ERROR_RATE", "0.15")),
     "slow_rate":  float(os.getenv("SLOW_RATE",  "0.20")),
     "leak_kb_per_request": float(os.getenv("LEAK_KB_PER_REQUEST", "1")),
+    "metrics_enabled": os.getenv("METRICS_ENABLED", "true").lower() == "true",
 }
 
 app = FastAPI(title="checkout-service")
@@ -86,6 +87,7 @@ class ConfigUpdate(BaseModel):
     slow_rate: float | None = None
     chaos_mode: bool | None = None
     leak_kb_per_request: float | None = None
+    metrics_enabled: bool | None = None
 
 @app.get("/admin/config")
 def get_config():
@@ -103,12 +105,20 @@ def set_config(update: ConfigUpdate):
         # Bounded at 4MB/request so a fat-fingered value can't instantly OOM
         # a pod on the very next call.
         config["leak_kb_per_request"] = max(0.0, min(4096.0, update.leak_kb_per_request))
+    if update.metrics_enabled is not None:
+        config["metrics_enabled"] = update.metrics_enabled
     logger.info(f"Config updated: {config}")
     return config
 
 # ── Service endpoints ────────────────────────────────────────────────────────
 @app.get("/metrics")
 def metrics():
+    if not config["metrics_enabled"]:
+        return Response(
+            "metrics disabled\n",
+            status_code=503,
+            media_type="text/plain",
+        )
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 @app.get("/health")
