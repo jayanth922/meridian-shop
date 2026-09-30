@@ -158,7 +158,11 @@ data:
 
           - alert: InventoryHighErrorRate
             expr: |
-              rate(http_errors_total{service="inventory-service"}[5m]) > 0.2
+              # The load generator asks for a nonexistent item on 1 in 6 lookups,
+              # so organic 404s idle near 0.17/s and burst to ~0.22/s. 0.5 sits
+              # clear of that baseline and well under a real surge (~1.0/s at
+              # 30 rps).
+              sum by(service) (rate(http_errors_total{service="inventory-service"}[5m])) > 0.5
             for: 2m
             labels:
               severity: warning

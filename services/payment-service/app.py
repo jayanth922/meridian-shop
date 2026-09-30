@@ -11,6 +11,12 @@ Chaos knobs (env or POST /admin/config):
   - error_rate:    fraction of charges that fail (default 0.05)
   - slow_rate:     fraction of charges that are slow (default 0.10)
   - provider_down: hard outage — every charge 503s, payment_provider_up=0
+
+provider_down describes the third-party provider, not this process, so when
+PROVIDER_STATE_CONFIGMAP is set it lives in that ConfigMap: POST /admin/config
+writes it there and a poller reads it back every PROVIDER_STATE_POLL_SECONDS.
+Restarting or rolling back payment-service therefore cannot clear an outage —
+exactly as it could not clear a real provider's.
 """
 
 import asyncio
@@ -18,7 +24,10 @@ import json
 import logging
 import os
 import random
+import ssl
 import time
+import urllib.error
+import urllib.request
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -74,7 +83,77 @@ async def record_unhandled_exceptions(request, call_next):
         ERROR_COUNT.labels(service="payment-service", endpoint=request.url.path, error_type="unhandled_exception").inc()
         raise
 
-PROVIDER_UP.labels(service="payment-service").set(0 if config["provider_down"] else 1)
+
+# ── External provider state ────────────────────────────────────────────────
+PROVIDER_STATE_CONFIGMAP = os.getenv("PROVIDER_STATE_CONFIGMAP", "").strip()
+PROVIDER_STATE_POLL_SECONDS = float(os.getenv("PROVIDER_STATE_POLL_SECONDS", "2"))
+_SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+_K8S_API = "https://kubernetes.default.svc"
+
+
+def _set_provider_down(down: bool) -> None:
+    config["provider_down"] = down
+    PROVIDER_UP.labels(service="payment-service").set(0 if down else 1)
+
+
+def _configmap_request(method: str, body: dict | None = None) -> dict:
+    with open(f"{_SA_DIR}/namespace") as fh:
+        namespace = fh.read().strip()
+    with open(f"{_SA_DIR}/token") as fh:
+        token = fh.read().strip()
+    req = urllib.request.Request(
+        f"{_K8S_API}/api/v1/namespaces/{namespace}/configmaps/{PROVIDER_STATE_CONFIGMAP}",
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/merge-patch+json",
+        },
+    )
+    ctx = ssl.create_default_context(cafile=f"{_SA_DIR}/ca.crt")
+    with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+        return json.loads(resp.read())
+
+
+def _read_provider_state() -> bool:
+    data = _configmap_request("GET").get("data") or {}
+    return str(data.get("provider_down", "false")).lower() == "true"
+
+
+def _write_provider_state(down: bool) -> None:
+    _configmap_request("PATCH", {"data": {"provider_down": "true" if down else "false"}})
+
+
+async def _poll_provider_state() -> None:
+    failing = False
+    while True:
+        try:
+            down = await asyncio.to_thread(_read_provider_state)
+            if down != config["provider_down"]:
+                logger.warning(f"Payment provider state changed provider_down={down}")
+            _set_provider_down(down)
+            failing = False
+        except Exception as exc:
+            # Keep the last known state: a blip reading the ConfigMap is not
+            # a provider recovery.
+            if not failing:
+                logger.error(f"Provider state read failed: {exc}")
+            failing = True
+        await asyncio.sleep(PROVIDER_STATE_POLL_SECONDS)
+
+
+_set_provider_down(config["provider_down"])
+
+
+@app.on_event("startup")
+async def load_provider_state():
+    if not PROVIDER_STATE_CONFIGMAP:
+        return
+    try:
+        _set_provider_down(await asyncio.to_thread(_read_provider_state))
+    except Exception as exc:
+        logger.error(f"Provider state read failed at startup: {exc}")
+    app.state.provider_poller = asyncio.create_task(_poll_provider_state())
 
 
 class ConfigUpdate(BaseModel):
@@ -95,8 +174,12 @@ def set_config(update: ConfigUpdate):
     if update.slow_rate is not None:
         config["slow_rate"] = max(0.0, min(1.0, update.slow_rate))
     if update.provider_down is not None:
-        config["provider_down"] = update.provider_down
-        PROVIDER_UP.labels(service="payment-service").set(0 if update.provider_down else 1)
+        if PROVIDER_STATE_CONFIGMAP:
+            try:
+                _write_provider_state(update.provider_down)
+            except (OSError, urllib.error.URLError) as exc:
+                raise HTTPException(status_code=503, detail=f"provider state not written: {exc}")
+        _set_provider_down(update.provider_down)
     logger.info(f"Config updated: {config}")
     return config
 

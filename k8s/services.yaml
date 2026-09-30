@@ -159,6 +159,7 @@ spec:
         prometheus.io/port: "8004"
         prometheus.io/path: "/metrics"
     spec:
+      serviceAccountName: payment-service
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -195,6 +196,10 @@ spec:
               value: "0"
             - name: PROVIDER_DOWN
               value: "false"
+            # The provider's outage state lives outside this pod (see app.py),
+            # so a restart or rollback of payment-service cannot clear it.
+            - name: PROVIDER_STATE_CONFIGMAP
+              value: payment-provider-state
 ---
 apiVersion: v1
 kind: Service
@@ -351,3 +356,44 @@ metadata:
 data:
   chaos_mode: "false"
   inventory_crash_on_startup: "false"
+---
+# State of the third-party payment provider. payment-service reads it every
+# few seconds and POST /admin/config {"provider_down": ...} writes it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payment-provider-state
+  namespace: meridian
+data:
+  provider_down: "false"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: payment-service
+  namespace: meridian
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: payment-provider-state
+  namespace: meridian
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["payment-provider-state"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: payment-provider-state
+  namespace: meridian
+subjects:
+  - kind: ServiceAccount
+    name: payment-service
+    namespace: meridian
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: payment-provider-state
