@@ -63,19 +63,36 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="api-gateway", lifespan=lifespan)
 
 # ── Middleware: record latency + active requests ─────────────────────────────
+def _endpoint_label(request: Request) -> str:
+    """The matched route template (`/checkout/{order_id}`), never the raw path.
+
+    Labelling with `request.url.path` minted a new histogram (8 buckets + sum
+    + count + created) and counter series for every order id. prometheus_client
+    keeps every series it has ever seen, so the process grew until it hit its
+    256Mi limit and was OOMKilled roughly every 6.5 hours — 5,551 distinct
+    `endpoint` values 45 minutes after a restart — and Prometheus ingested all
+    of it. Unmatched paths collapse into one label for the same reason.
+    """
+    route = request.scope.get("route")
+    return getattr(route, "path", None) or "unmatched"
+
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     ACTIVE_REQUESTS.labels(service="api-gateway").inc()
     start = time.time()
-    response = await call_next(request)
-    duration = time.time() - start
-    REQUEST_LATENCY.labels(service="api-gateway", endpoint=request.url.path).observe(duration)
-    REQUEST_COUNT.labels(
-        service="api-gateway", method=request.method,
-        endpoint=request.url.path, status=str(response.status_code)
-    ).inc()
-    ACTIVE_REQUESTS.labels(service="api-gateway").dec()
-    return response
+    status = "500"
+    try:
+        response = await call_next(request)
+        status = str(response.status_code)
+        return response
+    finally:
+        endpoint = _endpoint_label(request)
+        REQUEST_LATENCY.labels(service="api-gateway", endpoint=endpoint).observe(time.time() - start)
+        REQUEST_COUNT.labels(
+            service="api-gateway", method=request.method,
+            endpoint=endpoint, status=status
+        ).inc()
+        ACTIVE_REQUESTS.labels(service="api-gateway").dec()
 
 @app.get("/metrics")
 def metrics():
