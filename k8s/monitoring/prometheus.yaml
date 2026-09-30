@@ -47,6 +47,14 @@ data:
             labels:
               namespace: meridian
 
+      # kube-state-metrics (kube-state-metrics.yaml) is the only source of the
+      # kube_* series the cluster-resources alert group reads.
+      - job_name: "kube-state-metrics"
+        static_configs:
+          - targets: ["kube-state-metrics.meridian.svc.cluster.local:8080"]
+            labels:
+              namespace: meridian
+
   alerts.yml: |
     groups:
       - name: checkout-service
@@ -180,6 +188,52 @@ data:
             annotations:
               summary: "inventory-service memory approaching pod limit"
               description: "inventory-service simulated heap is {{ $value | humanize1024 }}B, above 200MB (pod limit is 256Mi) — an OOMKill is imminent unless the analytics buffer is bounded."
+
+      - name: cluster-resources
+        rules:
+          - alert: PodOOMKilled
+            expr: |
+              (
+                max by(namespace, pod, container) (
+                  kube_pod_container_status_last_terminated_reason{namespace="meridian", reason="OOMKilled"}
+                ) == 1
+              )
+              and on(namespace, pod, container)
+              (
+                max by(namespace, pod, container) (
+                  increase(kube_pod_container_status_restarts_total{namespace="meridian"}[10m])
+                ) > 0
+              )
+            for: 1m
+            labels:
+              severity: critical
+              service: "{{ $labels.container }}"
+            annotations:
+              summary: "{{ $labels.container }} was OOMKilled by the kubelet"
+              description: "The kubelet killed container {{ $labels.container }} in pod {{ $labels.pod }} (namespace {{ $labels.namespace }}) for exceeding its memory limit. This is an observed kill, not a prediction. The limit it exceeded is whatever the live deployment spec says — read it from the cluster, this alert does not assert one."
+
+          - alert: PodCrashLooping
+            expr: |
+              increase(kube_pod_container_status_restarts_total{namespace="meridian"}[15m]) >= 3
+            for: 2m
+            labels:
+              severity: critical
+              service: "{{ $labels.container }}"
+            annotations:
+              summary: "{{ $labels.container }} has restarted {{ $value | humanize }} times in 15 minutes"
+              description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted {{ $value | humanize }} times in the last 15 minutes. The restart count is measured; the reason is not — get it from the container's lastState.terminated."
+
+          - alert: NodeUnderResourcePressure
+            expr: |
+              kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure", status="true"} == 1
+            for: 2m
+            labels:
+              severity: critical
+              service: node
+            annotations:
+              summary: "Node {{ $labels.node }} reports {{ $labels.condition }}"
+              description: "The kubelet on node {{ $labels.node }} has set the {{ $labels.condition }} condition to true. Pod eviction follows if it persists. Node-level, so it affects every workload on the node, not one service."
+
 ---
 apiVersion: apps/v1
 kind: Deployment
