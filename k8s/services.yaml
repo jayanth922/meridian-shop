@@ -111,7 +111,8 @@ spec:
               memory: "128Mi"
             limits:
               cpu: "500m"
-              memory: "256Mi"
+              # Room for a demo leak to page and be handled before the kubelet kills the pod.
+              memory: "1536Mi"
           env:
             # Healthy baseline: no injected faults. Incidents are meant to come
             # from real code changes or utilization/traffic shifts, not defaults.
