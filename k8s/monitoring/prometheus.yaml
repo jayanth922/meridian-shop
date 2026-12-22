@@ -105,7 +105,7 @@ data:
               service: checkout-service
             annotations:
               summary: "checkout-service memory approaching pod limit"
-              description: "checkout-service simulated heap is {{ $value | humanize1024 }}B, above 200MB (pod limit is 256Mi) — an OOMKill is imminent unless the leak is reverted."
+              description: "checkout-service simulated heap is {{ $value | humanize1024 }}B, above 200MB (pod limit is 1536Mi) — the pod will be OOMKilled unless the leak is reverted."
 
       - name: payment-service
         rules:

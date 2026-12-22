@@ -63,10 +63,10 @@ Checkout's per-request memory leak is real but slow by default (~1KB/request
 curl -X POST localhost:8001/admin/config -H 'Content-Type: application/json' -d '{"leak_kb_per_request": 512}'
 ```
 
-With the load-generator's default traffic (~5 rps), this reaches the pod's
-256Mi limit and gets OOMKilled within a couple of minutes. `CheckoutMemoryApproachingLimit`
-fires once `process_memory_bytes_simulated{service="checkout-service"}` crosses
-200MB, then `kubectl get pods -n meridian -l app=checkout-service` shows a
+With the load-generator's default traffic this reaches the pod's 1536Mi limit
+and gets OOMKilled in roughly 20 minutes. `CheckoutMemoryApproachingLimit`
+fires within a few minutes, once `process_memory_bytes_simulated{service="checkout-service"}` crosses
+200MB for a minute. After the kill, `kubectl get pods -n meridian -l app=checkout-service` shows a
 restart with `Last State: OOMKilled`.
 
 Revert: `{"leak_kb_per_request": 1}` (a fresh pod after the restart also
