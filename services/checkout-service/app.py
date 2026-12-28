@@ -137,7 +137,7 @@ async def process_checkout(order_id: str = "unknown"):
 
     # Expedite fulfillment for priority orders (checksum digit encoded in the
     # last character of the order id).
-    priority_score = int(order_id[-1])
+    priority_score = int(order_id[-1]) if order_id[-1:].isdigit() else 0
     if priority_score >= 8:
         logger.info(f"Priority order detected order={order_id} score={priority_score}")
 
